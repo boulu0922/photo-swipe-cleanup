@@ -30,7 +30,9 @@ struct SwipeView: View {
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
+        .clipped()
         .onAppear {
             ImagePrefetcher.prefetch(store.queueAssets)
         }
@@ -94,6 +96,7 @@ struct SwipeView: View {
             }
         }
         .pickerStyle(.segmented)
+        .frame(maxWidth: .infinity)
     }
 
     private var progressText: some View {
@@ -185,13 +188,19 @@ struct SwipeView: View {
     private func cardView(asset: PHAsset) -> some View {
         let isCurrent = asset.localIdentifier == store.queueAssets.first?.localIdentifier
         return ZStack(alignment: .bottom) {
-            PhotoImageView(asset: asset, fill: true, onLoadStateChange: { ready in
+            // Blurred copy fills the card; the sharp copy fits entirely
+            // inside it, so square/landscape photos are never cropped.
+            PhotoImageView(asset: asset, fill: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scaleEffect(1.15)
+                .blur(radius: 28)
+                .overlay(Color.black.opacity(0.3))
+            PhotoImageView(asset: asset, onLoadStateChange: { ready in
                 if asset.localIdentifier == store.queueAssets.first?.localIdentifier {
                     currentImageReady = ready
                 }
             })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
 
             LinearGradient(
                 colors: [.clear, .black.opacity(0.75)],
@@ -204,6 +213,8 @@ struct SwipeView: View {
                 HStack(spacing: 8) {
                     Text(asset.displayDateText)
                         .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Text("\(asset.pixelWidth) × \(asset.pixelHeight)")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.8))
@@ -231,24 +242,24 @@ struct SwipeView: View {
     }
 
     private func floatingButtons(asset: PHAsset) -> some View {
-        HStack(spacing: 14) {
-            Spacer()
-            circleButton(icon: "arrow.uturn.backward", color: .yellow, size: 50) {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
+            circleButton(icon: "arrow.uturn.backward", color: .yellow, size: 46) {
                 store.undo()
             }
             .disabled(!store.canUndo)
             .opacity(store.canUndo ? 1 : 0.4)
 
-            circleButton(icon: "xmark", color: .pink, size: 62) {
+            circleButton(icon: "xmark", color: .pink, size: 58) {
                 finishSwipe(asset, .pendingDelete)
             }
-            circleButton(icon: "star.fill", color: .blue, size: 50) {
+            circleButton(icon: "star.fill", color: .blue, size: 46) {
                 finishSwipe(asset, .superLike)
             }
-            circleButton(icon: "heart.fill", color: .green, size: 62) {
+            circleButton(icon: "heart.fill", color: .green, size: 58) {
                 finishSwipe(asset, .keep)
             }
-            circleButton(icon: "paperplane.fill", color: .purple, size: 50) {
+            circleButton(icon: "paperplane.fill", color: .purple, size: 46) {
                 share(asset)
             }
             .overlay {
@@ -256,7 +267,7 @@ struct SwipeView: View {
                     ProgressView().tint(.white)
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
         .disabled(!currentImageReady)
         .opacity(currentImageReady ? 1 : 0.5)
