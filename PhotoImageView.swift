@@ -20,9 +20,16 @@ struct PhotoImageView: View {
         Group {
             if let image {
                 if fill {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
+                    // Constrain to the proposed size and clip the overflow,
+                    // otherwise a wide photo stretches the whole layout
+                    // wider than the screen.
+                    GeometryReader { geo in
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    }
                 } else {
                     Image(uiImage: image)
                         .resizable()
