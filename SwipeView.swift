@@ -61,6 +61,12 @@ struct SwipeView: View {
                     }
                 }
             }
+            .onAppear {
+                ImagePrefetcher.prefetch(store.queueAssets)
+            }
+            .onChange(of: store.queueAssets.first?.localIdentifier) { _, _ in
+                ImagePrefetcher.prefetch(store.queueAssets)
+            }
             .sheet(isPresented: $showFinishReview) {
                 FinishReviewView(store: store)
             }

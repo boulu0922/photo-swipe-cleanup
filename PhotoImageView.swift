@@ -14,6 +14,7 @@ struct PhotoImageView: View {
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
     @State private var failed = false
+    @State private var isDegraded = false
 
     var body: some View {
         Group {
@@ -46,10 +47,22 @@ struct PhotoImageView: View {
                 ProgressView()
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if isDegraded {
+                Label("雲端載入中", systemImage: "icloud.and.arrow.down")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .foregroundStyle(.white)
+                    .padding(8)
+            }
+        }
         .onAppear(perform: load)
         .onChange(of: asset.localIdentifier) { _, _ in
             image = nil
             failed = false
+            isDegraded = false
             load()
         }
         .onDisappear {
@@ -81,10 +94,12 @@ struct PhotoImageView: View {
                 if let result {
                     self.image = result
                     self.failed = false
-                    let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
-                    if !isDegraded {
-                        self.onLoadStateChange?(true)
-                    }
+                    let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+                    self.isDegraded = degraded
+                    // A blurry iCloud preview is enough to decide keep/delete;
+                    // pending deletions are reviewed again before real deletion,
+                    // so do not block swiping until the sharp image arrives.
+                    self.onLoadStateChange?(true)
                 } else if let info,
                           info[PHImageErrorKey] != nil,
                           (info[PHImageCancelledKey] as? Bool) != true {
@@ -112,5 +127,48 @@ extension PHAsset {
         if mediaSubtypes.contains(.photoPanorama) { badges.append("全景") }
         if isFavorite { badges.append("最愛") }
         return badges
+    }
+}
+
+
+/// Downloads upcoming photos from iCloud ahead of time so swiping does not
+/// wait on each photo. Only ever called on the main thread.
+enum ImagePrefetcher {
+    private static let manager = PHCachingImageManager()
+    private static var cachedIdentifiers: Set<String> = []
+    private static var cachedAssets: [String: PHAsset] = [:]
+    private static let targetSize = CGSize(width: 1200, height: 1200)
+
+    static func prefetch(_ assets: [PHAsset]) {
+        let wanted = Array(assets.prefix(15))
+        let wantedIDs = Set(wanted.map(\.localIdentifier))
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+
+        let removed = cachedIdentifiers.subtracting(wantedIDs)
+        if !removed.isEmpty {
+            let removedAssets = removed.compactMap { cachedAssets[$0] }
+            manager.stopCachingImages(
+                for: removedAssets,
+                targetSize: targetSize,
+                contentMode: .aspectFit,
+                options: options
+            )
+            for id in removed { cachedAssets[id] = nil }
+        }
+
+        let added = wanted.filter { !cachedIdentifiers.contains($0.localIdentifier) }
+        if !added.isEmpty {
+            manager.startCachingImages(
+                for: added,
+                targetSize: targetSize,
+                contentMode: .aspectFit,
+                options: options
+            )
+            for asset in added { cachedAssets[asset.localIdentifier] = asset }
+        }
+        cachedIdentifiers = wantedIDs
     }
 }
