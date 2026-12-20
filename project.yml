@@ -20,7 +20,8 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: 照片滑滑整理
+        CFBundleDisplayName: PhotoSwipe
+        CFBundleName: PhotoSwipeCleanup
         NSPhotoLibraryUsageDescription: 用來顯示你的照片，讓你滑動整理；左滑只會加入待刪除清單，確認後才會刪除。照片不會上傳到任何地方。
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
