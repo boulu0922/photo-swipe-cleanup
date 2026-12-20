@@ -1,87 +1,89 @@
 import Photos
+import UIKit
 import SwiftUI
 
 struct SwipeView: View {
     @ObservedObject var store: PhotoStore
     @Binding var selectedTab: Int
+    @Binding var showFinishReview: Bool
 
     @State private var dragOffset: CGSize = .zero
-    @State private var showFinishReview = false
     @State private var showResetConfirm = false
     @State private var currentImageReady = false
+    @State private var shareImage: UIImage?
+    @State private var showShareSheet = false
+    @State private var isPreparingShare = false
 
     private let swipeThreshold: CGFloat = 90
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
                 scopePicker
-                progressText
-                limitedBanner
-                pendingBanner
-                cardArea
-                actionButtons
+                menuButton
             }
-            .padding(.horizontal)
-            .padding(.bottom, 8)
-            .navigationTitle("照片滑滑整理")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        store.undo()
-                    } label: {
-                        Label("復原", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(!store.canUndo)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            store.oldestFirst.toggle()
-                        } label: {
-                            Label(
-                                store.oldestFirst ? "改成最新優先" : "改成最舊優先",
-                                systemImage: "arrow.up.arrow.down"
-                            )
-                        }
-                        Button {
-                            store.reload()
-                        } label: {
-                            Label("重新載入相簿", systemImage: "arrow.clockwise")
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            showResetConfirm = true
-                        } label: {
-                            Label("重設整理進度", systemImage: "trash.slash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
+            progressText
+            limitedBanner
+            pendingBanner
+            cardArea
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(Color.black)
+        .onAppear {
+            ImagePrefetcher.prefetch(store.queueAssets)
+        }
+        .onChange(of: store.queueAssets.first?.localIdentifier) { _, _ in
+            ImagePrefetcher.prefetch(store.queueAssets)
+        }
+        .sheet(isPresented: $showFinishReview) {
+            FinishReviewView(store: store)
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let shareImage {
+                ActivityView(items: [shareImage])
             }
-            .onAppear {
-                ImagePrefetcher.prefetch(store.queueAssets)
+        }
+        .confirmationDialog(
+            "重設整理進度？",
+            isPresented: $showResetConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("重設", role: .destructive) {
+                store.resetProgress()
             }
-            .onChange(of: store.queueAssets.first?.localIdentifier) { _, _ in
-                ImagePrefetcher.prefetch(store.queueAssets)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("這只會清除 App 裡「保留／待刪除／超級喜歡」的紀錄，不會刪除或復原任何照片。待刪除清單也會一起清空。")
+        }
+    }
+
+    private var menuButton: some View {
+        Menu {
+            Button {
+                store.oldestFirst.toggle()
+            } label: {
+                Label(
+                    store.oldestFirst ? "改成最新優先" : "改成最舊優先",
+                    systemImage: "arrow.up.arrow.down"
+                )
             }
-            .sheet(isPresented: $showFinishReview) {
-                FinishReviewView(store: store)
+            Button {
+                store.reload()
+            } label: {
+                Label("重新載入相簿", systemImage: "arrow.clockwise")
             }
-            .confirmationDialog(
-                "重設整理進度？",
-                isPresented: $showResetConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("重設", role: .destructive) {
-                    store.resetProgress()
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("這只會清除 App 裡「保留／待刪除／超級喜歡」的紀錄，不會刪除或復原任何照片。待刪除清單也會一起清空。")
+            Divider()
+            Button(role: .destructive) {
+                showResetConfirm = true
+            } label: {
+                Label("重設整理進度", systemImage: "trash.slash")
             }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 22))
+                .foregroundStyle(.white)
         }
     }
 
@@ -155,7 +157,7 @@ struct SwipeView: View {
                     .offset(dragOffset)
                     .rotationEffect(.degrees(Double(dragOffset.width) / 18))
                     .gesture(dragGesture(for: current))
-                    .overlay(alignment: .top) { decisionHint }
+                    .overlay { decisionHint }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -181,53 +183,154 @@ struct SwipeView: View {
     }
 
     private func cardView(asset: PHAsset) -> some View {
-        VStack(spacing: 0) {
-            PhotoImageView(asset: asset, onLoadStateChange: { ready in
+        let isCurrent = asset.localIdentifier == store.queueAssets.first?.localIdentifier
+        return ZStack(alignment: .bottom) {
+            PhotoImageView(asset: asset, fill: true, onLoadStateChange: { ready in
                 if asset.localIdentifier == store.queueAssets.first?.localIdentifier {
                     currentImageReady = ready
                 }
             })
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black.opacity(0.92))
-            HStack(spacing: 8) {
-                Text(asset.displayDateText)
-                Text("\(asset.pixelWidth) × \(asset.pixelHeight)")
-                ForEach(asset.badgeTexts, id: \.self) { badge in
-                    Text(badge)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.18), in: Capsule())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.75)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text(asset.displayDateText)
+                        .font(.headline)
+                    Text("\(asset.pixelWidth) × \(asset.pixelHeight)")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                    ForEach(asset.badgeTexts, id: \.self) { badge in
+                        Text(badge)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.25), in: Capsule())
+                    }
+                    Spacer()
                 }
-                Spacer()
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 4, y: 1)
+
+                if isCurrent {
+                    floatingButtons(asset: asset)
+                }
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(10)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 18)
         }
-        .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 18))
-        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+    }
+
+    private func floatingButtons(asset: PHAsset) -> some View {
+        HStack(spacing: 14) {
+            Spacer()
+            circleButton(icon: "arrow.uturn.backward", color: .yellow, size: 50) {
+                store.undo()
+            }
+            .disabled(!store.canUndo)
+            .opacity(store.canUndo ? 1 : 0.4)
+
+            circleButton(icon: "xmark", color: .pink, size: 62) {
+                finishSwipe(asset, .pendingDelete)
+            }
+            circleButton(icon: "star.fill", color: .blue, size: 50) {
+                finishSwipe(asset, .superLike)
+            }
+            circleButton(icon: "heart.fill", color: .green, size: 62) {
+                finishSwipe(asset, .keep)
+            }
+            circleButton(icon: "paperplane.fill", color: .purple, size: 50) {
+                share(asset)
+            }
+            .overlay {
+                if isPreparingShare {
+                    ProgressView().tint(.white)
+                }
+            }
+            Spacer()
+        }
+        .disabled(!currentImageReady)
+        .opacity(currentImageReady ? 1 : 0.5)
+    }
+
+    private func circleButton(icon: String, color: Color, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: size * 0.42, weight: .bold))
+                .foregroundStyle(color)
+                .frame(width: size, height: size)
+                .background(Color.black.opacity(0.55), in: Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.15), lineWidth: 1))
+                .shadow(color: .black.opacity(0.4), radius: 6, y: 3)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func share(_ asset: PHAsset) {
+        isPreparingShare = true
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .none
+        PHImageManager.default().requestImage(
+            for: asset,
+            targetSize: PHImageManagerMaximumSize,
+            contentMode: .aspectFit,
+            options: options
+        ) { result, _ in
+            DispatchQueue.main.async {
+                isPreparingShare = false
+                if let result {
+                    shareImage = result
+                    showShareSheet = true
+                }
+            }
+        }
     }
 
     @ViewBuilder
     private var decisionHint: some View {
-        if dragOffset.height < -50 && abs(dragOffset.height) > abs(dragOffset.width) {
-            hintLabel("★ 超級喜歡", color: .blue)
-        } else if dragOffset.width < -50 {
-            hintLabel("✕ 刪除", color: .red)
-        } else if dragOffset.width > 50 {
-            hintLabel("♥ 保留", color: .green)
+        if dragOffset.height < -40 && abs(dragOffset.height) > abs(dragOffset.width) {
+            stampLabel("超級喜歡", color: .blue)
+                .rotationEffect(.degrees(-8))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 130)
+                .opacity(min(1, abs(dragOffset.height) / 110))
+        } else if dragOffset.width < -40 {
+            stampLabel("刪除", color: .pink)
+                .rotationEffect(.degrees(12))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(24)
+                .opacity(min(1, abs(dragOffset.width) / 110))
+        } else if dragOffset.width > 40 {
+            stampLabel("保留", color: .green)
+                .rotationEffect(.degrees(-12))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(24)
+                .opacity(min(1, abs(dragOffset.width) / 110))
         }
     }
 
-    private func hintLabel(_ text: String, color: Color) -> some View {
+    private func stampLabel(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.title2.bold())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
-            .background(color.opacity(0.9), in: Capsule())
-            .padding(.top, 18)
+            .font(.system(size: 34, weight: .heavy))
+            .foregroundStyle(color)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(color, lineWidth: 4)
+            )
+            .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
     }
 
     private func dragGesture(for asset: PHAsset) -> some Gesture {
@@ -263,49 +366,16 @@ struct SwipeView: View {
         currentImageReady = false
         store.decide(asset, decision)
     }
+}
 
-    private var actionButtons: some View {
-        let current = store.queueAssets.first
-        return VStack(spacing: 10) {
-            HStack(spacing: 14) {
-                Button {
-                    if let current { finishSwipe(current, .pendingDelete) }
-                } label: {
-                    Label("刪除", systemImage: "xmark")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
 
-                Button {
-                    if let current { finishSwipe(current, .superLike) }
-                } label: {
-                    Label("超級喜歡", systemImage: "star.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.blue)
+/// System share sheet for sending the current photo to other people/apps.
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
 
-                Button {
-                    if let current { finishSwipe(current, .keep) }
-                } label: {
-                    Label("保留", systemImage: "heart.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-            }
-            .controlSize(.large)
-            .disabled(current == nil || !currentImageReady)
-
-            Button {
-                showFinishReview = true
-            } label: {
-                Label("結束整理", systemImage: "flag.checkered")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-        }
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

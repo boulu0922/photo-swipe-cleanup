@@ -5,6 +5,7 @@ import UIKit
 struct ContentView: View {
     @StateObject private var store = PhotoStore()
     @State private var selectedTab = 0
+    @State private var showFinishReview = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -26,21 +27,73 @@ struct ContentView: View {
     }
 
     private var mainTabs: some View {
-        TabView(selection: $selectedTab) {
-            SwipeView(store: store, selectedTab: $selectedTab)
-                .tabItem { Label("整理", systemImage: "rectangle.stack") }
-                .tag(0)
-
-            PendingDeleteView(store: store)
-                .tabItem { Label("待刪除", systemImage: "trash") }
-                .badge(store.pendingDeleteAssets.count)
-                .tag(1)
-
-            SuperLikeView(store: store)
-                .tabItem { Label("超級喜歡", systemImage: "star.fill") }
-                .badge(store.superLikeAssets.count)
-                .tag(2)
+        VStack(spacing: 0) {
+            ZStack {
+                SwipeView(store: store, selectedTab: $selectedTab, showFinishReview: $showFinishReview)
+                    .opacity(selectedTab == 0 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 0)
+                PendingDeleteView(store: store)
+                    .opacity(selectedTab == 1 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 1)
+                SuperLikeView(store: store)
+                    .opacity(selectedTab == 2 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            bottomBar
         }
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            bottomBarButton(title: "結束整理", icon: "flag.checkered", badge: 0, isSelected: false) {
+                selectedTab = 0
+                showFinishReview = true
+            }
+            bottomBarButton(title: "整理", icon: "rectangle.stack.fill", badge: 0, isSelected: selectedTab == 0) {
+                selectedTab = 0
+            }
+            bottomBarButton(title: "待刪除", icon: "trash.fill", badge: store.pendingDeleteAssets.count, isSelected: selectedTab == 1) {
+                selectedTab = 1
+            }
+            bottomBarButton(title: "超級喜歡", icon: "star.fill", badge: store.superLikeAssets.count, isSelected: selectedTab == 2) {
+                selectedTab = 2
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .background(Color.black)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 0.5)
+        }
+    }
+
+    private func bottomBarButton(title: String, icon: String, badge: Int, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 20))
+                    .overlay(alignment: .topTrailing) {
+                        if badge > 0 {
+                            Text("\(badge)")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.red, in: Capsule())
+                                .offset(x: 14, y: -8)
+                        }
+                    }
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .bold : .regular))
+            }
+            .foregroundStyle(isSelected ? Color.pink : Color.gray)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var permissionRequestView: some View {
