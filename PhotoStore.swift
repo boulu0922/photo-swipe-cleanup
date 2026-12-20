@@ -184,7 +184,7 @@ final class PhotoStore: NSObject, ObservableObject {
     /// iCloud storage; it is just a grouping.
     private func syncSuperLikeAlbum(_ asset: PHAsset, wasSuperLike: Bool, isSuperLike: Bool) {
         guard wasSuperLike != isSuperLike else { return }
-        Task {
+        Task { [self] in
             let album = isSuperLike ? await ensureSuperLikeAlbum() : fetchSuperLikeAlbum()
             guard let album else { return }
             PHPhotoLibrary.shared().performChanges {
@@ -267,7 +267,7 @@ final class PhotoStore: NSObject, ObservableObject {
         var deletable: [PHAsset] = []
         var undeletableIDs: [String] = []
         fetched.enumerateObjects { asset, _, _ in
-            if asset.canDelete {
+            if asset.canPerform(.delete) {
                 deletable.append(asset)
             } else {
                 undeletableIDs.append(asset.localIdentifier)
