@@ -8,6 +8,24 @@ enum Decision: String, Codable {
     case superLike
 }
 
+enum QueueOrderMode: String, Codable {
+    case oldestToNewest
+    case newestToOldest
+    /// Start at the chosen photo and move toward older photos.
+    case customOlder
+    /// Start at the chosen photo and move toward newer photos.
+    case customNewer
+
+    var title: String {
+        switch self {
+        case .oldestToNewest: return "從舊到新"
+        case .newestToOldest: return "從新到舊"
+        case .customOlder: return "自訂進度往前"
+        case .customNewer: return "自訂進度往後"
+        }
+    }
+}
+
 enum PhotoScope: String, CaseIterable, Identifiable {
     case all
     case screenshots
@@ -29,9 +47,9 @@ final class PhotoStore: NSObject, ObservableObject {
     @Published private(set) var assets: [PHAsset] = []
     @Published private(set) var decisions: [String: Decision] = [:]
     @Published var scope: PhotoScope = .all
-    @Published var oldestFirst: Bool = true {
-        didSet { reload() }
-    }
+    @Published private(set) var orderMode: QueueOrderMode = .newestToOldest
+    @Published private(set) var customAnchorIdentifier: String?
+    @Published private(set) var customAnchorDate: Date?
     @Published private(set) var isDeleting = false
     @Published var errorMessage: String?
     @Published private(set) var canUndo = false
@@ -39,10 +57,14 @@ final class PhotoStore: NSObject, ObservableObject {
     private var undoStack: [(identifier: String, previous: Decision?)] = []
     private var reloadTask: Task<Void, Never>?
     private let decisionsKey = "photoSwipeDecisions.v2"
+    private let orderModeKey = "photoSwipeOrderMode.v1"
+    private let customAnchorIdentifierKey = "photoSwipeCustomAnchorIdentifier.v1"
+    private let customAnchorDateKey = "photoSwipeCustomAnchorDate.v1"
 
     override init() {
         super.init()
         loadDecisions()
+        loadOrderSettings()
         PHPhotoLibrary.shared().register(self)
         if authorizationStatus == .authorized || authorizationStatus == .limited {
             reload()
@@ -64,25 +86,118 @@ final class PhotoStore: NSObject, ObservableObject {
         }
     }
 
+    /// Assets in the current scope, always oldest first. The queue and
+    /// review lists derive their display order from this stable base order.
     var scopedAssets: [PHAsset] {
         assets.filter(matchesScope)
     }
 
-    /// Photos that still need a decision, in display order.
+    private var usesDescendingOrder: Bool {
+        orderMode == .newestToOldest || orderMode == .customOlder
+    }
+
+    private func orderedForDisplay(_ list: [PHAsset]) -> [PHAsset] {
+        usesDescendingOrder ? Array(list.reversed()) : list
+    }
+
+    /// Photos that still need a decision, in the order chosen by the user.
+    /// Custom modes start at the chosen photo (or the next undecided photo
+    /// in that direction if the chosen one was already decided) and then
+    /// continue toward older or newer photos.
     var queueAssets: [PHAsset] {
-        scopedAssets.filter { decisions[$0.localIdentifier] == nil }
+        let undecided = scopedAssets.filter { decisions[$0.localIdentifier] == nil }
+        switch orderMode {
+        case .oldestToNewest:
+            return undecided
+        case .newestToOldest:
+            return Array(undecided.reversed())
+        case .customOlder:
+            guard let customAnchorDate else { return Array(undecided.reversed()) }
+            return undecided
+                .filter { ($0.creationDate ?? .distantPast) <= customAnchorDate }
+                .reversed()
+                .sorted { lhs, rhs in
+                    if lhs.localIdentifier == customAnchorIdentifier { return true }
+                    if rhs.localIdentifier == customAnchorIdentifier { return false }
+                    return (lhs.creationDate ?? .distantPast) > (rhs.creationDate ?? .distantPast)
+                }
+        case .customNewer:
+            guard let customAnchorDate else { return undecided }
+            return undecided
+                .filter { ($0.creationDate ?? .distantFuture) >= customAnchorDate }
+                .sorted { lhs, rhs in
+                    if lhs.localIdentifier == customAnchorIdentifier { return true }
+                    if rhs.localIdentifier == customAnchorIdentifier { return false }
+                    return (lhs.creationDate ?? .distantFuture) < (rhs.creationDate ?? .distantFuture)
+                }
+        }
     }
 
     var pendingDeleteAssets: [PHAsset] {
-        assets.filter { decisions[$0.localIdentifier] == .pendingDelete }
+        orderedForDisplay(assets.filter { decisions[$0.localIdentifier] == .pendingDelete })
+    }
+
+    var keptAssets: [PHAsset] {
+        orderedForDisplay(assets.filter { decisions[$0.localIdentifier] == .keep })
     }
 
     var superLikeAssets: [PHAsset] {
-        assets.filter { decisions[$0.localIdentifier] == .superLike }
+        orderedForDisplay(assets.filter { decisions[$0.localIdentifier] == .superLike })
     }
 
     var keptCount: Int {
         assets.filter { decisions[$0.localIdentifier] == .keep }.count
+    }
+
+    var orderDescription: String {
+        switch orderMode {
+        case .oldestToNewest, .newestToOldest:
+            return orderMode.title
+        case .customOlder, .customNewer:
+            guard let customAnchorDate else { return orderMode.title }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_TW")
+            formatter.dateFormat = "yyyy/MM/dd HH:mm"
+            return "\(orderMode.title)（\(formatter.string(from: customAnchorDate))）"
+        }
+    }
+
+    func setOrderMode(_ mode: QueueOrderMode) {
+        orderMode = mode
+        saveOrderSettings()
+    }
+
+    func setCustomOrder(mode: QueueOrderMode, anchor asset: PHAsset) {
+        orderMode = mode
+        customAnchorIdentifier = asset.localIdentifier
+        customAnchorDate = asset.creationDate
+        saveOrderSettings()
+    }
+
+    private func loadOrderSettings() {
+        if let raw = UserDefaults.standard.string(forKey: orderModeKey),
+           let mode = QueueOrderMode(rawValue: raw) {
+            orderMode = mode
+        }
+        customAnchorIdentifier = UserDefaults.standard.string(forKey: customAnchorIdentifierKey)
+        let timestamp = UserDefaults.standard.double(forKey: customAnchorDateKey)
+        if timestamp > 0 {
+            customAnchorDate = Date(timeIntervalSince1970: timestamp)
+        }
+    }
+
+    private func saveOrderSettings() {
+        UserDefaults.standard.set(orderMode.rawValue, forKey: orderModeKey)
+        if let customAnchorIdentifier {
+            UserDefaults.standard.set(customAnchorIdentifier, forKey: customAnchorIdentifierKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: customAnchorIdentifierKey)
+        }
+        if let customAnchorDate {
+            UserDefaults.standard.set(customAnchorDate.timeIntervalSince1970, forKey: customAnchorDateKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: customAnchorDateKey)
+        }
     }
 
     var reviewedInScopeCount: Int {
@@ -127,7 +242,7 @@ final class PhotoStore: NSObject, ObservableObject {
         }
         let options = PHFetchOptions()
         options.sortDescriptors = [
-            NSSortDescriptor(key: "creationDate", ascending: oldestFirst)
+            NSSortDescriptor(key: "creationDate", ascending: true)
         ]
         options.includeHiddenAssets = false
         let result = PHAsset.fetchAssets(with: .image, options: options)

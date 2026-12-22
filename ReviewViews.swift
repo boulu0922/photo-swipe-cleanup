@@ -54,7 +54,7 @@ struct FinishReviewView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("目前累計整理結果")
                 .font(.headline)
-            Text("保留 \(store.keptCount) 張 · 待刪除 \(store.pendingDeleteAssets.count) 張 · 超級喜歡 \(store.superLikeAssets.count) 張")
+            Text("喜歡 \(store.keptCount) 張 · 待刪除 \(store.pendingDeleteAssets.count) 張 · 超級喜歡 \(store.superLikeAssets.count) 張")
                 .foregroundStyle(.secondary)
         }
     }
@@ -125,7 +125,7 @@ struct PendingDeleteView: View {
             Group {
                 if store.pendingDeleteAssets.isEmpty {
                     ContentUnavailableView(
-                        "沒有待刪除的照片",
+                        "沒有要刪除的照片",
                         systemImage: "trash.slash",
                         description: Text("在「整理」頁左滑的照片會先放在這裡，確認後才會真的刪除。")
                     )
@@ -143,7 +143,7 @@ struct PendingDeleteView: View {
                     }
                 }
             }
-            .navigationTitle("待刪除")
+            .navigationTitle("刪除")
             .toolbar {
                 if !store.pendingDeleteAssets.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -158,6 +158,43 @@ struct PendingDeleteView: View {
             }
             .sheet(item: $selectedAsset) { selection in
                 AssetDetailView(store: store, asset: selection.asset, context: .pendingDelete)
+            }
+        }
+    }
+}
+
+// MARK: - Liked tab
+
+struct LikedView: View {
+    @ObservedObject var store: PhotoStore
+    @State private var selectedAsset: AssetSelection?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.keptAssets.isEmpty {
+                    ContentUnavailableView(
+                        "沒有「喜歡」的照片",
+                        systemImage: "heart",
+                        description: Text("在「整理」頁右滑的照片會放在這裡。滑錯了可以點照片，把它放回整理、改成刪除或超級喜歡。")
+                    )
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("共 \(store.keptAssets.count) 張。點照片可以放回整理，或改成刪除、超級喜歡。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            AssetGrid(assets: store.keptAssets) { asset in
+                                selectedAsset = AssetSelection(asset: asset)
+                            }
+                        }
+                        .padding()
+                    }
+                }
+            }
+            .navigationTitle("喜歡")
+            .sheet(item: $selectedAsset) { selection in
+                AssetDetailView(store: store, asset: selection.asset, context: .liked)
             }
         }
     }
@@ -181,7 +218,7 @@ struct SuperLikeView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("共 \(store.superLikeAssets.count) 張。點照片可以改成保留、待刪除，或放回整理清單。")
+                            Text("共 \(store.superLikeAssets.count) 張。點照片可以改成喜歡、刪除，或放回整理清單。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                             AssetGrid(assets: store.superLikeAssets) { asset in
@@ -231,7 +268,16 @@ struct AssetGrid: View {
 
 enum AssetDetailContext {
     case pendingDelete
+    case liked
     case superLike
+
+    var navigationTitle: String {
+        switch self {
+        case .pendingDelete: return "刪除照片"
+        case .liked: return "喜歡照片"
+        case .superLike: return "超級喜歡照片"
+        }
+    }
 }
 
 struct AssetDetailView: View {
@@ -254,40 +300,55 @@ struct AssetDetailView: View {
 
                 VStack(spacing: 10) {
                     Button {
-                        store.decide(asset, .keep)
+                        store.clearDecision(asset)
                         dismiss()
                     } label: {
-                        Label("保留", systemImage: "heart.fill")
+                        Label("放回整理", systemImage: "rectangle.stack")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .tint(.pink)
 
-                    if context == .superLike {
+                    if context != .pendingDelete {
                         Button {
                             store.decide(asset, .pendingDelete)
                             dismiss()
                         } label: {
-                            Label("加入待刪除", systemImage: "trash")
+                            Label("加入刪除", systemImage: "trash")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
                     }
 
-                    Button {
-                        store.clearDecision(asset)
-                        dismiss()
-                    } label: {
-                        Label("放回整理清單", systemImage: "rectangle.stack")
-                            .frame(maxWidth: .infinity)
+                    if context != .liked {
+                        Button {
+                            store.decide(asset, .keep)
+                            dismiss()
+                        } label: {
+                            Label("喜歡", systemImage: "heart.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
                     }
-                    .buttonStyle(.bordered)
+
+                    if context != .superLike {
+                        Button {
+                            store.decide(asset, .superLike)
+                            dismiss()
+                        } label: {
+                            Label("超級喜歡", systemImage: "star.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                    }
                 }
                 .controlSize(.large)
             }
             .padding()
-            .navigationTitle(context == .pendingDelete ? "待刪除照片" : "超級喜歡照片")
+            .navigationTitle(context.navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

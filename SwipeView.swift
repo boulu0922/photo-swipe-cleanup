@@ -8,11 +8,11 @@ struct SwipeView: View {
     @Binding var showFinishReview: Bool
 
     @State private var dragOffset: CGSize = .zero
-    @State private var showResetConfirm = false
     @State private var currentImageReady = false
     @State private var shareImage: UIImage?
     @State private var showShareSheet = false
     @State private var isPreparingShare = false
+    @State private var customOrderMode: QueueOrderMode?
 
     private let swipeThreshold: CGFloat = 90
 
@@ -42,45 +42,50 @@ struct SwipeView: View {
         .sheet(isPresented: $showFinishReview) {
             FinishReviewView(store: store)
         }
+        .sheet(item: $customOrderMode) { mode in
+            CustomStartPickerView(store: store, mode: mode)
+        }
         .sheet(isPresented: $showShareSheet) {
             if let shareImage {
                 ActivityView(items: [shareImage])
             }
-        }
-        .confirmationDialog(
-            "重設整理進度？",
-            isPresented: $showResetConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("重設", role: .destructive) {
-                store.resetProgress()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("這只會清除 App 裡「保留／待刪除／超級喜歡」的紀錄，不會刪除或復原任何照片。待刪除清單也會一起清空。")
         }
     }
 
     private var menuButton: some View {
         Menu {
             Button {
-                store.oldestFirst.toggle()
+                store.setOrderMode(.oldestToNewest)
             } label: {
                 Label(
-                    store.oldestFirst ? "改成最新優先" : "改成最舊優先",
-                    systemImage: "arrow.up.arrow.down"
+                    "從舊到新",
+                    systemImage: store.orderMode == .oldestToNewest ? "checkmark" : "arrow.down"
                 )
             }
             Button {
-                store.reload()
+                store.setOrderMode(.newestToOldest)
             } label: {
-                Label("重新載入相簿", systemImage: "arrow.clockwise")
+                Label(
+                    "從新到舊",
+                    systemImage: store.orderMode == .newestToOldest ? "checkmark" : "arrow.up"
+                )
             }
             Divider()
-            Button(role: .destructive) {
-                showResetConfirm = true
+            Button {
+                customOrderMode = .customOlder
             } label: {
-                Label("重設整理進度", systemImage: "trash.slash")
+                Label(
+                    "自訂進度往前",
+                    systemImage: store.orderMode == .customOlder ? "checkmark" : "backward.end"
+                )
+            }
+            Button {
+                customOrderMode = .customNewer
+            } label: {
+                Label(
+                    "自訂進度往後",
+                    systemImage: store.orderMode == .customNewer ? "checkmark" : "forward.end"
+                )
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -104,7 +109,10 @@ struct SwipeView: View {
         let reviewed = store.reviewedInScopeCount
         return VStack(spacing: 4) {
             ProgressView(value: total == 0 ? 0 : Double(reviewed) / Double(total))
-            Text("已整理 \(reviewed) / \(total) 張 · 保留 \(store.keptCount) · 待刪除 \(store.pendingDeleteAssets.count) · 超級喜歡 \(store.superLikeAssets.count)")
+            Text("已整理 \(reviewed) / \(total) 張 · 喜歡 \(store.keptCount) · 待刪除 \(store.pendingDeleteAssets.count) · 超級喜歡 \(store.superLikeAssets.count)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(store.orderDescription)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -168,7 +176,7 @@ struct SwipeView: View {
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 56))
                     .foregroundStyle(.green)
-                Text(store.scopedAssets.isEmpty ? "這個範圍沒有照片" : "這個範圍都整理完了")
+                Text(emptyQueueTitle)
                     .font(.title3.bold())
                 if !store.pendingDeleteAssets.isEmpty {
                     Text("還有 \(store.pendingDeleteAssets.count) 張待刪除，記得確認後才會真的刪除。")
@@ -182,6 +190,18 @@ struct SwipeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding()
+        }
+    }
+
+    private var emptyQueueTitle: String {
+        if store.scopedAssets.isEmpty { return "這個範圍沒有照片" }
+        switch store.orderMode {
+        case .customOlder:
+            return "從自訂照片往前都整理完了"
+        case .customNewer:
+            return "從自訂照片往後都整理完了"
+        case .oldestToNewest, .newestToOldest:
+            return "這個範圍都整理完了"
         }
     }
 
@@ -323,7 +343,7 @@ struct SwipeView: View {
                 .padding(24)
                 .opacity(min(1, abs(dragOffset.width) / 110))
         } else if dragOffset.width > 40 {
-            stampLabel("保留", color: .green)
+            stampLabel("喜歡", color: .green)
                 .rotationEffect(.degrees(-12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(24)
@@ -378,6 +398,231 @@ struct SwipeView: View {
         store.decide(asset, decision)
     }
 }
+
+
+extension QueueOrderMode: Identifiable {
+    var id: String { rawValue }
+}
+
+/// Lets Tai choose the exact photo a custom queue starts from.
+/// "往前" then continues toward older photos; "往後" toward newer photos.
+struct CustomStartPickerView: View {
+    @ObservedObject var store: PhotoStore
+    let mode: QueueOrderMode
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedIdentifier: String?
+    @State private var jumpDate = Date()
+    @State private var jumpTargetIdentifier: String?
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 4)
+
+    private var assets: [PHAsset] {
+        store.scopedAssets
+    }
+
+    private var selectedAsset: PHAsset? {
+        guard let selectedIdentifier else { return nil }
+        return assets.first { $0.localIdentifier == selectedIdentifier }
+    }
+
+    private var directionText: String {
+        mode == .customOlder ? "往前（往舊的照片）" : "往後（往新的照片）"
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                Text("選一張照片當起點，之後會從這張開始\(directionText)整理。已經標記過的照片不會重複出現，會自動從下一個未整理的照片開始。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 10) {
+                    DatePicker("跳到日期", selection: $jumpDate, displayedComponents: .date)
+                        .labelsHidden()
+                    Button("跳到這天") {
+                        jumpToDate()
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                }
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 4) {
+                            ForEach(assets, id: \.localIdentifier) { asset in
+                                pickerCell(asset)
+                                    .id(asset.localIdentifier)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        prepareInitialSelection()
+                        if let selectedIdentifier {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(selectedIdentifier, anchor: .center)
+                            }
+                        }
+                    }
+                    .background(Color.black.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay {
+                        if assets.isEmpty {
+                            Text("這個範圍沒有照片")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onChange(of: jumpTargetIdentifier) { _, target in
+                        guard let target else { return }
+                        withAnimation {
+                            proxy.scrollTo(target, anchor: .top)
+                        }
+                    }
+                }
+            }
+            .padding()
+            .navigationTitle(mode.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                bottomBar
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            if let selectedAsset {
+                Text("起點：\(selectedAsset.displayDateText)\(decisionSuffix(for: selectedAsset))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("請先點選一張照片")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                guard let selectedAsset else { return }
+                store.setCustomOrder(mode: mode, anchor: selectedAsset)
+                dismiss()
+            } label: {
+                Text("從這張開始\(mode == .customOlder ? "往前" : "往後")")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(selectedAsset == nil)
+        }
+        .padding()
+        .background(.bar)
+    }
+
+    private func pickerCell(_ asset: PHAsset) -> some View {
+        let isSelected = asset.localIdentifier == selectedIdentifier
+        return Button {
+            selectedIdentifier = asset.localIdentifier
+            if let creationDate = asset.creationDate {
+                jumpDate = creationDate
+            }
+        } label: {
+            PhotoImageView(
+                asset: asset,
+                targetSize: CGSize(width: 240, height: 240),
+                fill: true,
+                allowsNetwork: false
+            )
+            .aspectRatio(1, contentMode: .fill)
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                if let decision = store.decisions[asset.localIdentifier] {
+                    Image(systemName: decisionIcon(decision))
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(decisionColor(decision), in: Circle())
+                        .padding(4)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.pink)
+                        .background(Circle().fill(Color.white))
+                        .padding(4)
+                }
+            }
+            .overlay {
+                if isSelected {
+                    Rectangle().stroke(Color.pink, lineWidth: 3)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func decisionIcon(_ decision: Decision) -> String {
+        switch decision {
+        case .keep: return "heart.fill"
+        case .pendingDelete: return "trash.fill"
+        case .superLike: return "star.fill"
+        }
+    }
+
+    private func decisionColor(_ decision: Decision) -> Color {
+        switch decision {
+        case .keep: return .green
+        case .pendingDelete: return .red
+        case .superLike: return .blue
+        }
+    }
+
+    private func decisionSuffix(for asset: PHAsset) -> String {
+        guard let decision = store.decisions[asset.localIdentifier] else { return "" }
+        switch decision {
+        case .keep: return "（已標記喜歡）"
+        case .pendingDelete: return "（已標記刪除）"
+        case .superLike: return "（已標記超級喜歡）"
+        }
+    }
+
+    private func prepareInitialSelection() {
+        guard selectedIdentifier == nil else { return }
+        if store.orderMode == mode,
+           let anchor = store.customAnchorIdentifier,
+           assets.contains(where: { $0.localIdentifier == anchor }) {
+            selectedIdentifier = anchor
+        } else if let current = store.queueAssets.first,
+                  assets.contains(where: { $0.localIdentifier == current.localIdentifier }) {
+            selectedIdentifier = current.localIdentifier
+        } else {
+            selectedIdentifier = mode == .customOlder ? assets.last?.localIdentifier : assets.first?.localIdentifier
+        }
+        if let date = selectedAsset?.creationDate {
+            jumpDate = date
+        }
+    }
+
+    private func jumpToDate() {
+        let start = Calendar.current.startOfDay(for: jumpDate)
+        let target = assets.first { ($0.creationDate ?? .distantPast) >= start } ?? assets.last
+        guard let target else { return }
+        selectedIdentifier = target.localIdentifier
+        // Clear first so tapping 跳到這天 again for the same photo still scrolls.
+        jumpTargetIdentifier = nil
+        DispatchQueue.main.async {
+            jumpTargetIdentifier = target.localIdentifier
+        }
+    }
+}
+
 
 
 /// System share sheet for sending the current photo to other people/apps.

@@ -35,9 +35,12 @@ struct ContentView: View {
                 PendingDeleteView(store: store)
                     .opacity(selectedTab == 1 ? 1 : 0)
                     .allowsHitTesting(selectedTab == 1)
-                SuperLikeView(store: store)
+                LikedView(store: store)
                     .opacity(selectedTab == 2 ? 1 : 0)
                     .allowsHitTesting(selectedTab == 2)
+                SuperLikeView(store: store)
+                    .opacity(selectedTab == 3 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 3)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             bottomBar
@@ -48,18 +51,17 @@ struct ContentView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            bottomBarButton(title: "結束整理", icon: "flag.checkered", badge: 0, isSelected: false) {
-                selectedTab = 0
-                showFinishReview = true
-            }
             bottomBarButton(title: "整理", icon: "rectangle.stack.fill", badge: 0, isSelected: selectedTab == 0) {
                 selectedTab = 0
             }
-            bottomBarButton(title: "待刪除", icon: "trash.fill", badge: store.pendingDeleteAssets.count, isSelected: selectedTab == 1) {
+            bottomBarButton(title: "刪除", icon: "trash.fill", badge: store.pendingDeleteAssets.count, isSelected: selectedTab == 1) {
                 selectedTab = 1
             }
-            bottomBarButton(title: "超級喜歡", icon: "star.fill", badge: store.superLikeAssets.count, isSelected: selectedTab == 2) {
+            bottomBarButton(title: "喜歡", icon: "heart.fill", badge: store.keptAssets.count, isSelected: selectedTab == 2) {
                 selectedTab = 2
+            }
+            bottomBarButton(title: "超級喜歡", icon: "star.fill", badge: store.superLikeAssets.count, isSelected: selectedTab == 3) {
+                selectedTab = 3
             }
         }
         .padding(.top, 8)
@@ -103,7 +105,7 @@ struct ContentView: View {
                 .foregroundStyle(.tint)
             Text("照片滑滑整理")
                 .font(.title.bold())
-            Text("右滑保留、左滑加入待刪除、上滑超級喜歡（會另外存進「超級喜歡」相簿）。\n照片只在你的 iPhone 上處理，不會上傳到任何地方。")
+            Text("右滑喜歡、左滑加入刪除、上滑超級喜歡（會另外存進「超級喜歡」相簿）。\n照片只在你的 iPhone 上處理，不會上傳到任何地方。")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             Button("允許讀取照片") {
